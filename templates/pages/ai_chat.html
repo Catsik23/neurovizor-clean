@@ -53,12 +53,14 @@
             <button class="btn btn-primary" onclick="sendMessage()" style="flex:1;">Отправить</button>
             <button class="btn btn-ghost" onclick="clearHistory()">Очистить</button>
             <button class="btn btn-ghost" onclick="saveProgress()">💾 Save progress</button>
+            <button class="btn btn-ghost" onclick="checkHealth()">🩺 Health</button>
         </div>
     </div>
     </div>
 </div>
 
 <script src="/static/js/save_progress.js"></script>
+<script src="/static/js/health_check.js"></script>
 <script>
 let currentHistory = JSON.parse(localStorage.getItem('ai_chat_history') || '[]');
 let conversationId = null;

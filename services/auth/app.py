@@ -571,3 +571,23 @@ def save_progress():
         return jsonify({'ok': False, 'error': 'git timeout'}), 500
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
+
+@auth_bp.route('/dashboard/api/health', methods=['POST'])
+def api_health():
+    import subprocess
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'ok': False, 'error': 'Требуется авторизация'}), 401
+    try:
+        r = subprocess.run(['curl', '-s', '-m', '10', 'http://127.0.0.1:8000/health'],
+                           capture_output=True, text=True, timeout=15)
+        status = (r.stdout or '').strip() or 'unknown'
+        r2 = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'],
+                            cwd='/opt/neurovizor', capture_output=True, text=True, timeout=10)
+        commit = (r2.stdout or '').strip() or 'unknown'
+        return jsonify({'ok': True, 'status': status, 'commit': commit})
+    except subprocess.TimeoutExpired:
+        return jsonify({'ok': False, 'error': 'timeout'}), 500
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
