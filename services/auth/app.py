@@ -1,4 +1,5 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash, session, jsonify
+import os
 import bcrypt
 import json as json_module
 from datetime import datetime, timedelta
@@ -112,6 +113,232 @@ def dashboard():
                           sites=sites.data, 
                           total_faq=total_faq,
                           tariff=session.get('tariff', 'trial'))
+
+
+@auth_bp.route('/dashboard/ai-chat')
+@login_required
+def ai_chat_page():
+    """Страница AI-чата."""
+    return render_template('pages/ai_chat.html', user=session.get('user_email'))
+
+@auth_bp.route('/dashboard/api/project-files')
+@login_required
+def project_files_api():
+    """Возвращает дерево файлов проекта (только безопасные расширения)."""
+    import os
+    base = '/opt/neurovizor'
+    allowed_ext = ('.py', '.html', '.txt', '.json', '.env', '.cfg', '.ini', '.md')
+    
+    def scan(dir_path, rel_path=''):
+        result = []
+        try:
+            for item in sorted(os.listdir(dir_path)):
+                if item.startswith('.') or item in ('venv', '__pycache__', 'models', 'static', '.git'):
+                    continue
+                full = os.path.join(dir_path, item)
+                rel = os.path.join(rel_path, item) if rel_path else item
+                if os.path.isdir(full):
+                    children = scan(full, rel)
+                    if children:
+                        result.append({'name': item, 'path': rel, 'type': 'dir', 'children': children})
+                elif item.endswith(allowed_ext):
+                    result.append({'name': item, 'path': rel, 'type': 'file'})
+        except PermissionError:
+            pass
+        return result
+    
+    return jsonify({'tree': scan(base)})
+
+
+@auth_bp.route('/dashboard/api/read-file')
+@login_required
+def read_file_api():
+    """Возвращает содержимое файла (с защитой от path traversal)."""
+    import os
+    path = request.args.get('path', '').strip()
+    if not path:
+        return jsonify({'error': 'path обязателен'}), 400
+    
+    base = os.path.abspath('/opt/neurovizor')
+    full = os.path.abspath(os.path.join(base, path))
+    
+    if not full.startswith(base + os.sep):
+        return jsonify({'error': 'Доступ запрещён'}), 403
+    
+    if not os.path.isfile(full):
+        return jsonify({'error': 'Файл не найден'}), 404
+    
+    try:
+        with open(full, 'r', encoding='utf-8') as f:
+            content = f.read()
+        return jsonify({'content': content, 'path': path})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@auth_bp.route('/dashboard/api/conversation/<conversation_id>', methods=['GET'])
+@login_required
+def get_conversation(conversation_id):
+    """Возвращает историю сообщений диалога."""
+    from shared.supabase import supabase_get
+    resp = supabase_get('messages', params={
+        'conversation_id': f'eq.{conversation_id}',
+        'select': 'role,content',
+        'order': 'created_at.asc'
+    })
+    if resp.status_code == 200:
+        return jsonify({'messages': resp.json()})
+    return jsonify({'error': 'Не удалось загрузить историю'}), 500
+
+@auth_bp.route('/dashboard/api/ai-chat', methods=['POST'])
+@login_required
+def ai_chat_api():
+    data = request.get_json() or {}
+    question = data.get('question', '').strip()
+    system_prompt = data.get('system_prompt', '')
+    conversation_id = data.get('conversation_id')
+    confirm_action = data.get('confirm_action')
+    user_id = session.get('user_id')
+    
+    # Проверка авторизации
+    if not user_id:
+        return jsonify({'error': 'Требуется авторизация'}), 401
+    
+    from shared.deepseek_agent import chat_with_tools, execute_tool, ALLOWED_ACTIONS
+    from shared.supabase import supabase_get, supabase_post
+    
+    # --- ОБРАБОТКА ПОДТВЕРЖДЕНИЯ ДЕЙСТВИЯ ---
+    if confirm_action:
+        action = confirm_action.get('action')
+        args = confirm_action.get('args', {})
+        conv_id_from_confirm = confirm_action.get('conversation_id')
+        
+        # 1. Whitelist действий
+        if action not in ALLOWED_ACTIONS:
+            return jsonify({'error': f'Действие {action} запрещено'}), 403
+        
+        # 2. Проверка ownership conversation (пункт 10 аудита)
+        if conv_id_from_confirm:
+            owner_resp = supabase_get('conversations', params={
+                'id': f'eq.{conv_id_from_confirm}',
+                'user_id': f'eq.{user_id}',
+                'select': 'id',
+                'limit': '1'
+            })
+            if owner_resp.status_code != 200 or not owner_resp.json():
+                return jsonify({'error': 'Диалог не найден'}), 404
+            conversation_id = conv_id_from_confirm
+        
+        # 3. Выполняем инструмент с обработкой ошибок
+        try:
+            result = execute_tool(action, args)
+        except Exception as e:
+            return jsonify({"error": f"Ошибка выполнения: {str(e)}"}), 500
+        
+        # 3.1. Сохраняем в историю факт вызова и результат (чтобы модель помнила)
+        if conversation_id:
+            supabase_post("messages", {
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "content": f"Выполняю {action} с аргументами: {json_module.dumps(args, ensure_ascii=False)}"
+            })
+            supabase_post("messages", {
+                "conversation_id": conversation_id,
+                "role": "assistant",
+                "content": f"Результат {action}:\n{result}"
+            })
+        
+        # 4. Возвращаем результат
+        return jsonify({
+            "answer": f"✅ Выполнено: {action}\n\nРезультат:\n```\n{result}\n```",
+            "action": None,
+            "conversation_id": conversation_id
+        })
+    
+    # --- ОБЫЧНЫЙ ЗАПРОС ---
+    if not question:
+        return jsonify({'error': 'Пустой вопрос'}), 400
+    
+    # 1. Создаём conversation, если его нет (с возвратом id из POST)
+    if not conversation_id:
+        conv_resp = supabase_post('conversations', {
+            'site_id': 'ai-chat',
+            'user_id': user_id,
+            'title': question[:50]
+        }, prefer='return=representation')
+        
+        try:
+            payload = conv_resp.json()
+            if not isinstance(payload, list) or not payload:
+                raise ValueError('empty payload')
+            conversation_id = payload[0]['id']
+        except Exception:
+            return jsonify({'error': 'Не удалось создать диалог'}), 500
+    
+    # 2. Загружаем историю из БД
+    msgs_resp = supabase_get('messages', params={
+        'conversation_id': f'eq.{conversation_id}',
+        'select': 'role,content',
+        'order': 'created_at.asc'
+    })
+    history_raw = msgs_resp.json() if msgs_resp.status_code == 200 else []
+    # Фильтруем [Tool Call] из истории (пункт 5 аудита: ломает контекст модели)
+    history = [m for m in history_raw if not str(m.get('content', '')).startswith('[Tool Call]')]
+    
+    # 3. Сохраняем сообщение пользователя
+    supabase_post('messages', {
+        'conversation_id': conversation_id,
+        'role': 'user',
+        'content': question
+    })
+    
+    # 4. Вызываем DeepSeek
+    tools, answer, _, usage = chat_with_tools(question, system_prompt, history)
+    
+    if tools:
+        # Сохраняем ВСЕ tool_calls в БД осмысленным текстом (чтобы модель помнила)
+        tools_desc = "; ".join([f'{t["name"]}({json_module.dumps(t["args"], ensure_ascii=False)})' for t in tools])
+        supabase_post("messages", {
+            "conversation_id": conversation_id,
+            "role": "assistant",
+            "content": f"Запрашиваю выполнение: {tools_desc}"
+        })
+        return jsonify({
+            'answer': None,
+            'tools': tools,
+            'needs_confirm': True,
+            'conversation_id': conversation_id
+        })
+    
+    # 5. Сохраняем ответ ассистента
+    supabase_post('messages', {
+        'conversation_id': conversation_id,
+        'role': 'assistant',
+        'content': answer,
+        'tokens_in': usage.prompt_tokens if usage else 0,
+        'tokens_out': usage.completion_tokens if usage else 0,
+        'model': 'deepseek-chat'
+    })
+    
+    # 6. Обновляем token_usage (с корректной датой)
+    if usage:
+        from datetime import datetime
+        supabase_post('token_usage', {
+            'user_id': user_id,
+            'site_id': 'ai-chat',
+            'day': datetime.utcnow().date().isoformat(),
+            'tokens_in': usage.prompt_tokens,
+            'tokens_out': usage.completion_tokens,
+            'requests': 1
+        })
+    
+    return jsonify({
+        'answer': answer,
+        'conversation_id': conversation_id,
+        'cache_hit': getattr(usage, 'prompt_cache_hit_tokens', 0) or 0,
+        'cache_miss': getattr(usage, 'prompt_cache_miss_tokens', 0) or 0,
+        'total_tokens': getattr(usage, 'total_tokens', 0) or 0
+    })
 
 @auth_bp.route('/dashboard/sites/new', methods=['GET', 'POST'])
 @login_required
@@ -312,3 +539,35 @@ def settings():
 
     user = safe_supabase().table('users').select('*').eq('id', session['user_id']).execute()
     return render_template('pages/settings.html', user=user.data[0] if user.data else {})
+
+@auth_bp.route('/dashboard/api/save-progress', methods=['POST'])
+def save_progress():
+    import subprocess, datetime
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'ok': False, 'error': 'Требуется авторизация'}), 401
+    project = '/opt/neurovizor'
+    try:
+        r1 = subprocess.run(['git', 'add', '-A'], cwd=project,
+                            capture_output=True, text=True, timeout=30)
+        if r1.returncode != 0:
+            return jsonify({'ok': False, 'error': 'git add: ' + r1.stderr.strip()}), 500
+        msg = 'progress: ' + datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        r2 = subprocess.run(['git', 'commit', '-m', msg], cwd=project,
+                            capture_output=True, text=True, timeout=30)
+        if r2.returncode != 0:
+            combined = (r2.stdout or '') + (r2.stderr or '')
+            if 'nothing to commit' in combined or 'nothing added' in combined:
+                return jsonify({'ok': True, 'commit': 'no-changes', 'files': 0})
+            return jsonify({'ok': False, 'error': 'git commit: ' + r2.stderr.strip()}), 500
+        r3 = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=project,
+                            capture_output=True, text=True, timeout=10)
+        commit_hash = (r3.stdout or '').strip() or 'unknown'
+        r4 = subprocess.run(['git', 'show', '--stat', '--oneline', 'HEAD'], cwd=project,
+                            capture_output=True, text=True, timeout=10)
+        files = sum(1 for line in (r4.stdout or '').splitlines() if '|' in line)
+        return jsonify({'ok': True, 'commit': commit_hash, 'files': files})
+    except subprocess.TimeoutExpired:
+        return jsonify({'ok': False, 'error': 'git timeout'}), 500
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500

@@ -80,7 +80,10 @@
             <h1 class="dash-greeting">Дашборд</h1>
             <p class="text-muted text-sm">{% if session.get('user_email') %}{{ session.get('user_email') }}{% endif %}</p>
         </div>
-        <a href="/dashboard/sites/new" class="btn btn-gold">+ Добавить сайт</a>
+        <div style="display:flex;gap:8px;">
+            <a href="/dashboard/ai-chat" class="btn btn-primary">🤖 AI-Чат (DeepSeek)</a>
+            <a href="/dashboard/sites/new" class="btn btn-gold">+ Добавить сайт</a>
+        </div>
     </div>
 
     <!-- Onboarding -->

@@ -65,7 +65,7 @@ def get_relevant_chunks(site_id, question):
         response = supabase_rpc('match_chunks', {
             'query_embedding': query_embedding,
             'match_count': 10,
-            'p_site_id': str(site_id)
+            'match_site_id': str(site_id)
         })
         if response.status_code == 200:
             data = response.json()
@@ -74,3 +74,43 @@ def get_relevant_chunks(site_id, question):
     except Exception as e:
         log_event("VECTOR_SEARCH_ERROR", data={"error": str(e)})
     return ''
+# --- DeepSeek API ---
+DEEPSEEK_API_KEY = os.environ.get('DEEPSEEK_API_KEY', '')
+DEEPSEEK_BASE_URL = "https://api.deepseek.com/chat/completions"
+
+
+def ask_deepseek(question, system_prompt=None, max_tokens=400, temperature=0.3, return_usage=False):
+    """Запрос к DeepSeek. Возвращает ответ или (ответ, usage)."""
+    if not DEEPSEEK_API_KEY:
+        log_event("DEEPSEEK_ERROR", data={"error": "DEEPSEEK_API_KEY not set"})
+        return (simple_search(question, ""), {}) if return_usage else simple_search(question, "")
+
+    headers = {"Authorization": f"Bearer {DEEPSEEK_API_KEY}", "Content-Type": "application/json"}
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": question})
+
+    payload = {
+        "model": "deepseek-chat",
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": False
+    }
+
+    try:
+        response = requests.post(DEEPSEEK_BASE_URL, headers=headers, json=payload, timeout=30)
+        if response.status_code != 200:
+            log_event('DEEPSEEK_API_ERROR', status=response.status_code, body=response.text[:200])
+            return (simple_search(question, ""), {}) if return_usage else simple_search(question, "")
+        
+        data = response.json()
+        answer = data["choices"][0]["message"]["content"]
+        usage = data.get("usage", {})
+        if return_usage:
+            return answer, usage
+        return answer
+    except (requests.Timeout, requests.ConnectionError, ValueError, KeyError) as e:
+        log_event("DEEPSEEK_ERROR", data={"error": str(e)})
+        return (simple_search(question, ""), {}) if return_usage else simple_search(question, "")
