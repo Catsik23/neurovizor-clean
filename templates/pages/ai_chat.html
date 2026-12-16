@@ -5,57 +5,76 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 
-<div class="container" style="max-width:1200px;margin:40px auto;display:flex;gap:20px;align-items:stretch;">
-    <!-- Панель файлов -->
-    <div style="width:300px;flex-shrink:0;display:flex;flex-direction:column;">
-        <div class="card" style="padding:16px;overflow-y:auto;flex:1;min-height:0;">
-            <h3 style="font-size:0.9rem;margin-bottom:12px;color:var(--neon-purple);">📁 Файлы проекта</h3>
-            <div id="fileTree" style="font-size:0.8rem;font-family:var(--font-mono);">Загрузка...</div>
+<div class="container" style="max-width:1200px;margin:40px auto;display:flex;flex-direction:column;gap:16px;min-height:100vh;">
+    <!-- HEADER: киберпанк-шапка -->
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:rgba(0,0,0,0.4);border:1px solid rgba(192,132,252,0.3);border-radius:10px;box-shadow:0 0 20px rgba(192,132,252,0.15);font-family:var(--font-mono);flex:none;">
+        <h1 class="gradient-text" style="margin:0;text-shadow:0 0 20px rgba(192,132,252,0.6);">AI-Агент (DeepSeek)</h1>
+        <div style="display:flex;gap:16px;align-items:center;font-size:0.8rem;color:var(--text-muted);">
+            <span>Кэш: <b id="cacheIndicator" style="color:#2dd4bf;">0</b>%</span>
+            <span>Hit: <b id="cacheHit">0</b></span>
+            <span>Miss: <b id="cacheMiss">0</b></span>
+            <span>Total: <b id="totalTokens">0</b></span>
+            <button class="btn btn-sm btn-ghost" onclick="resetStats()" style="padding:2px 8px;font-size:0.7rem;">Сбросить</button>
         </div>
-        
-        <!-- Панель быстрых действий (слева, прижата к низу) -->
-        <div class="card" style="padding:16px;margin-top:16px;">
-            <h3 style="font-size:0.9rem;margin-bottom:12px;color:var(--neon-purple);">⚡ Действия</h3>
-            <div style="display:flex;flex-direction:column;gap:6px;">
-                <button class="btn btn-sm btn-outline" onclick="quickReply('Го')" style="justify-content:flex-start;">⚡ Го</button>
-                <button class="btn btn-sm btn-outline" onclick="quickReply('Го')" style="justify-content:flex-start;">⚡ Го</button>
-                <button class="btn btn-sm btn-outline" onclick="quickReply('Продолжай')" style="justify-content:flex-start;">▶ Продолжай</button>
-                <button class="btn btn-sm btn-outline" onclick="quickReply('Проверь синтаксис app.py через AST (python3 -c ast.parse)')" style="justify-content:flex-start;">✓ Проверь AST</button>
-                <button class="btn btn-sm btn-outline" onclick="quickReply('Покажи git status')" style="justify-content:flex-start;">📋 Git status</button>
+    </div>
+    
+    <!-- BODY: две колонки -->
+    <div style="display:flex;gap:20px;flex:1;min-height:0;align-items:stretch;">
+        <!-- Левая панель -->
+        <div style="width:300px;flex-shrink:0;display:flex;flex-direction:column;gap:16px;height:100%;min-height:0;">
+            <!-- 💬 Чаты -->
+            <div class="card" style="padding:16px;flex:none;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                    <h3 style="font-size:0.9rem;color:var(--neon-purple);margin:0;">💬 Чаты</h3>
+                    <button class="btn btn-sm btn-primary" onclick="newConversation()" title="Новый чат">+</button>
+                </div>
+                <div id="conversationList" style="font-size:0.8rem;font-family:var(--font-mono);max-height:300px;overflow-y:auto;overscroll-behavior:contain;">Загрузка...</div>
+            </div>
+            
+            <!-- 📁 Файлы проекта -->
+            <div class="card" style="padding:16px;flex:1;min-height:0;display:flex;flex-direction:column;">
+                <h3 style="font-size:0.9rem;margin-bottom:12px;color:var(--neon-purple);flex:none;">📁 Файлы проекта</h3>
+                <div id="fileTree" style="font-size:0.8rem;font-family:var(--font-mono);overflow-y:auto;overscroll-behavior:contain;height:300px;">Загрузка...</div>
+            </div>
+            
+            <!-- ⚡ Действия -->
+            <div class="card" style="padding:16px;flex:none;">
+                <h3 style="font-size:0.9rem;margin-bottom:12px;color:var(--neon-purple);">⚡ Действия</h3>
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                    <button class="btn btn-sm btn-outline" onclick="quickReply('Го')" style="justify-content:flex-start;">⚡ Го</button>
+                    <button class="btn btn-sm btn-outline" onclick="quickReply('Продолжай')" style="justify-content:flex-start;">▶ Продолжай</button>
+                    <button class="btn btn-sm btn-outline" onclick="quickReply('Проверь синтаксис app.py через AST (python3 -c ast.parse)')" style="justify-content:flex-start;">✓ Проверь AST</button>
+                    <button class="btn btn-sm btn-outline" onclick="quickReply('Покажи git status')" style="justify-content:flex-start;">📋 Git status</button>
+                </div>
             </div>
         </div>
-    </div>
-    
-    <!-- Чат -->
-    <div style="flex:1;min-width:0;display:flex;flex-direction:column;">
-    <h1 class="gradient-text">AI-Агент (DeepSeek)</h1>
-    <div style="display:flex;gap:16px;font-size:0.8rem;color:var(--text-muted);margin-bottom:12px;">
-        <span>Кэш: <b id="cacheIndicator">0</b>%</span>
-        <span>Hit: <b id="cacheHit">0</b></span>
-        <span>Miss: <b id="cacheMiss">0</b></span>
-        <span>Total: <b id="totalTokens">0</b></span>
-        <button class="btn btn-sm btn-ghost" onclick="resetStats()" style="padding:2px 8px;font-size:0.7rem;">Сбросить</button>
-    </div>
-    <p class="text-muted text-sm">Бот может читать файлы, писать код и выполнять команды. Но только с твоего разрешения.</p>
-    
-    <div style="margin-bottom:12px;">
-        <label style="font-size:0.8rem;color:var(--text-muted);">Системный промпт:</label>
-        <textarea id="systemPrompt" class="form-input" style="width:100%;min-height:60px;">Ты — AI-разработчик NEUROVIZOR. Стек: Flask, Supabase. Ты можешь читать файлы, писать код и выполнять команды. Сначала предложи действие, я подтвержу. Проект в /opt/neurovizor.</textarea>
-    </div>
-    
-    <div id="chatHistory" style="background:rgba(0,0,0,0.3);border-radius:10px;padding:16px;min-height:400px;max-height:600px;overflow-y:auto;overscroll-behavior:contain;margin-bottom:16px;">
-        <div class="chat-msg-bot">Привет! Я могу читать файлы и выполнять команды. Скажи, что сделать.</div>
-    </div>
-    
-    <div style="display:flex;flex-direction:column;gap:6px;">
-        <textarea id="chatInput" class="form-input" placeholder="Введите задачу... (Enter — отправить, Shift+Enter — новая строка)" style="min-height:80px;max-height:200px;resize:none;overflow-y:auto;font-family:var(--font-mono);"></textarea>
-        <div style="display:flex;gap:8px;">
-            <button class="btn btn-primary" onclick="sendMessage()" style="flex:1;">Отправить</button>
-            <button class="btn btn-ghost" onclick="clearHistory()">Очистить</button>
-            <button class="btn btn-ghost" onclick="saveProgress()">💾 Save progress</button>
-            <button class="btn btn-ghost" onclick="checkHealth()">🩺 Health</button>
+        
+        <!-- Правая панель: чат -->
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;height:100%;min-height:0;">
+            <div class="card" style="padding:16px;flex:none;margin-bottom:12px;">
+                <h3 style="font-size:0.9rem;color:var(--neon-purple);margin:0 0 12px 0;">⚙ Системный промпт</h3>
+                <details>
+                    <summary style="font-size:0.8rem;color:var(--text-muted);cursor:pointer;">показать/скрыть</summary>
+                    <textarea id="systemPrompt" class="form-input" style="width:100%;min-height:60px;margin-top:8px;">Ты — AI-разработчик NEUROVIZOR. Стек: Flask, Supabase. Ты можешь читать файлы, писать код и выполнять команды. Сначала предложи действие, я подтвержу. Проект в /opt/neurovizor.</textarea>
+                    <label style="display:block;font-size:0.8rem;color:var(--text-muted);margin-top:8px;">Задача сейчас (доп. контекст):</label>
+                    <textarea id="taskContext" class="form-input" style="width:100%;min-height:50px;margin-top:4px;" placeholder="Кратко: что делаем сейчас, на что обратить внимание..."></textarea>
+                </details>
+            </div>
+            
+            <div id="chatHistory" style="background:rgba(0,0,0,0.3);border-radius:10px;padding:16px;min-height:500px;max-height:70vh;height:60vh;overflow-y:auto;overscroll-behavior:contain;margin-bottom:16px;">
+                <div class="chat-msg-bot">Привет! Я могу читать файлы и выполнять команды. Скажи, что сделать.</div>
+            </div>
+            
+            <div style="display:flex;flex-direction:column;gap:6px;flex:none;">
+                <textarea id="chatInput" class="form-input" placeholder="Введите задачу... (Enter — отправить, Shift+Enter — новая строка)" style="min-height:80px;max-height:200px;resize:none;overflow-y:auto;font-family:var(--font-mono);"></textarea>
+                <div style="display:flex;gap:8px;">
+                    <button class="btn btn-primary" onclick="sendMessage()" style="flex:1;">Отправить</button>
+                    <button class="btn btn-ghost" onclick="clearHistory()">Очистить</button>
+                    <button class="btn btn-ghost" onclick="saveProgress()">💾 Save progress</button>
+                    <button class="btn btn-ghost" onclick="checkHealth()">🩺 Health</button>
+                </div>
+            </div>
         </div>
-    </div>
     </div>
 </div>
 
@@ -124,6 +143,7 @@ function sendMessage() {
     const input = document.getElementById('chatInput');
     const question = input.value.trim();
     const systemPrompt = document.getElementById('systemPrompt').value.trim();
+    const taskContext = document.getElementById('taskContext').value.trim();
     if (!question) return;
     
     const historyDiv = document.getElementById('chatHistory');
@@ -134,7 +154,7 @@ function sendMessage() {
     fetch('/dashboard/api/ai-chat', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({question: question, system_prompt: systemPrompt, conversation_id: conversationId, history: currentHistory})
+        body: JSON.stringify({question: question, system_prompt: systemPrompt, task_context: taskContext, conversation_id: conversationId, history: currentHistory})
     })
     .then(r => r.json())
     .then(data => {
@@ -213,10 +233,11 @@ function confirmPendingTool() {
     }
     
     const systemPrompt = document.getElementById('systemPrompt').value.trim();
+    const taskContext = document.getElementById('taskContext').value.trim();
     fetch('/dashboard/api/ai-chat', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({confirm_action: {action: tool.name, args: tool.args, conversation_id: conversationId}, system_prompt: systemPrompt, history: currentHistory})
+        body: JSON.stringify({confirm_action: {action: tool.name, args: tool.args, conversation_id: conversationId}, system_prompt: systemPrompt, task_context: taskContext, history: currentHistory})
     })
     .then(r => r.json())
     .then(data => {
@@ -322,12 +343,12 @@ function loadFileTree() {
 function renderTree(items, level = 0) {
     let html = '';
     items.forEach(item => {
-        const indent = '  '.repeat(level);
+        const indent = '';
         if (item.type === 'dir') {
-            html += `<div style="margin:4px 0;color:var(--neon-cyan);cursor:pointer;" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? 'block' : 'none';">${indent}📁 ${item.name}</div>`;
+            html += `<div style="margin:4px 0;padding-left:${level * 14}px;color:var(--neon-cyan);cursor:pointer;" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? 'block' : 'none';">${indent}📁 ${item.name}</div>`;
             html += `<div style="display:none;">${renderTree(item.children, level + 1)}</div>`;
         } else {
-            html += `<div style="margin:2px 0;padding:2px 4px;cursor:pointer;border-radius:4px;transition:background 0.2s;" onmouseover="this.style.background='rgba(192,132,252,0.1)'" onmouseout="this.style.background='transparent'" onclick='addFileToContext(${JSON.stringify(item.path)})'>${indent}📄 ${escapeHtml(item.name)}</div>`;
+            html += `<div style="margin:2px 0;padding:2px 4px;padding-left:${level * 14}px;cursor:pointer;border-radius:4px;transition:background 0.2s;" onmouseover="this.style.background='rgba(192,132,252,0.1)'" onmouseout="this.style.background='transparent'" onclick='addFileToContext(${JSON.stringify(item.path)})'>${indent}📄 ${escapeHtml(item.name)}</div>`;
         }
     });
     return html;

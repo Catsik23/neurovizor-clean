@@ -127,13 +127,16 @@ def project_files_api():
     """Возвращает дерево файлов проекта (только безопасные расширения)."""
     import os
     base = '/opt/neurovizor'
-    allowed_ext = ('.py', '.html', '.txt', '.json', '.env', '.cfg', '.ini', '.md')
+    allowed_ext = ('.py', '.html', '.txt', '.json', '.cfg', '.ini', '.md',
+                   '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.gif', '.ico',
+                   '.woff', '.woff2', '.ttf', '.map', '.yml', '.yaml', '.toml',
+                   '.sh', '.sql')
     
     def scan(dir_path, rel_path=''):
         result = []
         try:
             for item in sorted(os.listdir(dir_path)):
-                if item.startswith('.') or item in ('venv', '__pycache__', 'models', 'static', '.git'):
+                if item.startswith('.') or item in ('venv', '__pycache__', 'models', '.git'):
                     continue
                 full = os.path.join(dir_path, item)
                 rel = os.path.join(rel_path, item) if rel_path else item
@@ -179,8 +182,17 @@ def read_file_api():
 @auth_bp.route('/dashboard/api/conversation/<conversation_id>', methods=['GET'])
 @login_required
 def get_conversation(conversation_id):
-    """Возвращает историю сообщений диалога."""
+    """Возвращает историю сообщений диалога (только своих)."""
     from shared.supabase import supabase_get
+    user_id = session.get('user_id')
+    owner = supabase_get('conversations', params={
+        'id': f'eq.{conversation_id}',
+        'user_id': f'eq.{user_id}',
+        'select': 'id',
+        'limit': '1'
+    })
+    if owner.status_code != 200 or not owner.json():
+        return jsonify({'error': 'Диалог не найден'}), 404
     resp = supabase_get('messages', params={
         'conversation_id': f'eq.{conversation_id}',
         'select': 'role,content',
@@ -189,6 +201,7 @@ def get_conversation(conversation_id):
     if resp.status_code == 200:
         return jsonify({'messages': resp.json()})
     return jsonify({'error': 'Не удалось загрузить историю'}), 500
+    return jsonify({'error': 'Не удалось загрузить историю'}), 500
 
 @auth_bp.route('/dashboard/api/ai-chat', methods=['POST'])
 @login_required
@@ -196,6 +209,9 @@ def ai_chat_api():
     data = request.get_json() or {}
     question = data.get('question', '').strip()
     system_prompt = data.get('system_prompt', '')
+    task_context = data.get('task_context', '')
+    if task_context:
+        system_prompt = system_prompt + '\n\nЗадача сейчас:\n' + task_context
     conversation_id = data.get('conversation_id')
     confirm_action = data.get('confirm_action')
     user_id = session.get('user_id')
@@ -591,3 +607,18 @@ def api_health():
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
 
+
+@auth_bp.route('/dashboard/api/conversations', methods=['GET'])
+@login_required
+def list_conversations():
+    from shared.supabase import supabase_get
+    user_id = session.get('user_id')
+    resp = supabase_get('conversations', params={
+        'user_id': f'eq.{user_id}',
+        'select': 'id,title,updated_at',
+        'order': 'updated_at.desc',
+        'limit': '50'
+    })
+    if resp.status_code == 200:
+        return jsonify({'conversations': resp.json()})
+    return jsonify({'error': 'Не удалось загрузить список'}), 500

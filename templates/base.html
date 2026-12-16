@@ -299,12 +299,13 @@
 
         /* ========== CARDS ========== */
         .card {
-            background: rgba(14, 12, 38, 0.4);
-            border: 1px solid var(--border-dim);
+            background: rgba(14, 12, 38, 0.35);
+            border: 1px solid rgba(192, 132, 252, 0.18);
             border-radius: var(--radius-md);
             padding: 24px;
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
+            backdrop-filter: blur(28px);
+            -webkit-backdrop-filter: blur(28px);
+            box-shadow: 0 0 24px rgba(192, 132, 252, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.05);
             transition: border-color 0.4s ease, box-shadow 0.4s ease, transform 0.3s ease;
             position: relative;
             overflow: hidden;
@@ -359,9 +360,12 @@
         }
         .btn:hover::after { transform: translateX(100%); }
         .btn-primary {
-            background: var(--gradient-hero);
+            background: rgba(124, 58, 237, 0.35);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
             color: #fff;
-            box-shadow: var(--shadow-neon);
+            border: 1px solid rgba(192, 132, 252, 0.5);
+            box-shadow: 0 0 24px rgba(192, 132, 252, 0.3), inset 0 1px 0 rgba(255,255,255,0.08);
         }
         .btn-primary:hover {
             box-shadow: var(--shadow-neon-strong);
@@ -379,11 +383,14 @@
             transform: translateY(-2px);
         }
         .btn-outline {
-            background: transparent;
+            background: rgba(14, 12, 38, 0.35);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
             border: 1px solid var(--border-glow);
             color: var(--text-bright);
             position: relative;
             overflow: hidden;
+            box-shadow: 0 0 12px rgba(192, 132, 252, 0.08), inset 0 1px 0 rgba(255,255,255,0.06);
         }
         .btn-outline::after {
             content: '';
@@ -407,13 +414,17 @@
             50% { left: 150%; }
         }
         .btn-ghost {
-            background: transparent;
-            border: 1px solid var(--border-dim);
-            color: var(--text-muted);
+            background: rgba(14, 12, 38, 0.5);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(192, 132, 252, 0.25);
+            color: var(--text-primary);
+            box-shadow: 0 0 12px rgba(192, 132, 252, 0.08), inset 0 1px 0 rgba(255,255,255,0.06);
         }
         .btn-ghost:hover {
-            border-color: var(--text-muted);
+            border-color: rgba(192, 132, 252, 0.55);
             color: var(--text-bright);
+            box-shadow: 0 0 20px rgba(192, 132, 252, 0.25), inset 0 1px 0 rgba(255,255,255,0.1);
         }
         .btn-sm { padding: 8px 16px; font-size: 0.72rem; min-height: 38px; }
         .btn-lg { padding: 16px 32px; font-size: 0.9rem; min-height: 54px; border-radius: var(--radius-md); }
@@ -786,6 +797,20 @@
             .section { padding: 40px 0; }
             .chat-window { width: 300px; right: -10px; }
         }
+        /* === NEON SCROLLBAR === */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: rgba(6, 3, 24, 0.6); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb {
+            background: linear-gradient(180deg, var(--neon-purple), var(--neon-cyan));
+            border-radius: 4px;
+            border: 1px solid rgba(192, 132, 252, 0.3);
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: linear-gradient(180deg, var(--neon-soft), var(--neon-cyan));
+            box-shadow: 0 0 8px rgba(192, 132, 252, 0.6);
+        }
+        ::-webkit-scrollbar-corner { background: transparent; }
+        * { scrollbar-width: thin; scrollbar-color: var(--neon-purple) rgba(6, 3, 24, 0.6); }
     </style>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 <script>var NV_VERSION = "3.5";</script>
