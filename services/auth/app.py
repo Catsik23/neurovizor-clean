@@ -201,7 +201,6 @@ def get_conversation(conversation_id):
     if resp.status_code == 200:
         return jsonify({'messages': resp.json()})
     return jsonify({'error': 'Не удалось загрузить историю'}), 500
-    return jsonify({'error': 'Не удалось загрузить историю'}), 500
 
 @auth_bp.route('/dashboard/api/ai-chat', methods=['POST'])
 @login_required
