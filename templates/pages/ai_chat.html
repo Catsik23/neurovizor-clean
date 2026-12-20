@@ -10,6 +10,7 @@
     <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:rgba(0,0,0,0.4);border:1px solid rgba(192,132,252,0.3);border-radius:10px;box-shadow:0 0 20px rgba(192,132,252,0.15);font-family:var(--font-mono);flex:none;">
         <h1 class="gradient-text" style="margin:0;text-shadow:0 0 20px rgba(192,132,252,0.6);">AI-Агент (DeepSeek)</h1>
         <div style="display:flex;gap:16px;align-items:center;font-size:0.8rem;color:var(--text-muted);">
+            <span>Баланс: <b id="balanceCny" style="color:#2dd4bf;">—</b> ¥ / <b id="balanceRub">—</b> ₽</span>
             <span>Кэш: <b id="cacheIndicator" style="color:#2dd4bf;">0</b>%</span>
             <span>Hit: <b id="cacheHit">0</b></span>
             <span>Miss: <b id="cacheMiss">0</b></span>
@@ -52,15 +53,19 @@
         <!-- Правая панель: чат -->
         <div style="flex:1;min-width:0;display:flex;flex-direction:column;height:100%;min-height:0;">
             <div class="card" style="padding:16px;flex:none;margin-bottom:12px;">
-                <h3 style="font-size:0.9rem;color:var(--neon-purple);margin:0 0 12px 0;">⚙ Системный промпт</h3>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin:0 0 12px 0;">
+                    <h3 style="font-size:0.9rem;color:var(--neon-purple);margin:0;">⚙ Системный промпт</h3>
+                    <button id="editPromptBtn" class="btn btn-sm btn-ghost" onclick="toggleEditPrompt()" title="Редактировать промпт" style="padding:2px 8px;font-size:0.85rem;">✏</button>
+                </div>
                 <details>
                     <summary style="font-size:0.8rem;color:var(--text-muted);cursor:pointer;">показать/скрыть</summary>
-                    <textarea id="systemPrompt" class="form-input" style="width:100%;min-height:60px;margin-top:8px;">Ты — AI-разработчик NEUROVIZOR. Стек: Flask, Supabase. Ты можешь читать файлы, писать код и выполнять команды. Сначала предложи действие, я подтвержу. Проект в /opt/neurovizor.</textarea>
+                    <textarea id="systemPrompt" class="form-input" readonly style="width:100%;min-height:60px;margin-top:8px;">Ты — AI-разработчик NEUROVIZOR. Стек: Flask, Supabase. Ты можешь читать файлы, писать код и выполнять команды. Сначала предложи действие, я подтвержу. Проект в /opt/neurovizor.</textarea>
                     <label style="display:block;font-size:0.8rem;color:var(--text-muted);margin-top:8px;">Задача сейчас (доп. контекст):</label>
-                    <textarea id="taskContext" class="form-input" style="width:100%;min-height:50px;margin-top:4px;" placeholder="Кратко: что делаем сейчас, на что обратить внимание..."></textarea>
+                    <textarea id="taskContext" class="form-input" readonly style="width:100%;min-height:50px;margin-top:4px;" placeholder="Кратко: что делаем сейчас, на что обратить внимание..."></textarea>
                 </details>
             </div>
             
+            <div id="perChatTokens" style="font-size:0.75rem;color:var(--text-muted);font-family:var(--font-mono);margin-bottom:6px;">Токены чата: —</div>
             <div id="chatHistory" style="background:rgba(0,0,0,0.3);border-radius:10px;padding:16px;min-height:500px;max-height:70vh;height:60vh;overflow-y:auto;overscroll-behavior:contain;margin-bottom:16px;">
                 <div class="chat-msg-bot">Привет! Я могу читать файлы и выполнять команды. Скажи, что сделать.</div>
             </div>
@@ -72,6 +77,7 @@
                     <button class="btn btn-ghost" onclick="clearHistory()">Очистить</button>
                     <button class="btn btn-ghost" onclick="saveProgress()">💾 Save progress</button>
                     <button class="btn btn-ghost" onclick="checkHealth()">🩺 Health</button>
+                <button id="buildModeBtn" class="btn btn-ghost" onclick="toggleBuildMode()" title="Режим разработчика (BUILD_MODE)">🔧 Режим разработчика: ВЫКЛ</button>
                 </div>
             </div>
         </div>
@@ -137,7 +143,17 @@ function saveHistory() {
 }
 
 // Восстанавливаем при загрузке страницы
-document.addEventListener('DOMContentLoaded', function() { restoreHistory(); renderStats(); });
+document.addEventListener('DOMContentLoaded', function() {
+    renderStats();
+    loadConversations();
+    const savedConvId = localStorage.getItem('ai_chat_conversation_id');
+    if (savedConvId) {
+        conversationId = savedConvId;
+        switchConversation(savedConvId);
+    } else {
+        restoreHistory();
+    }
+});
 
 function sendMessage() {
     const input = document.getElementById('chatInput');
@@ -158,13 +174,10 @@ function sendMessage() {
     })
     .then(r => r.json())
     .then(data => {
-        // Сохраняем conversation_id из ответа
         if (data.conversation_id) {
             conversationId = data.conversation_id;
-        }
-        // Сохраняем conversation_id из ответа
-        if (data.conversation_id) {
-            conversationId = data.conversation_id;
+            localStorage.setItem('ai_chat_conversation_id', conversationId);
+            loadTokenUsage(conversationId);
         }
         if (data.needs_confirm && data.tools) {
             window.pendingTools = data.tools;
@@ -245,7 +258,7 @@ function confirmPendingTool() {
         const safeAnswer = typeof data.answer === 'string' ? data.answer : JSON.stringify(data.answer || '');
         historyDiv.innerHTML += `<div class="chat-msg-bot" style="margin:8px 0;padding:8px 12px;background:rgba(52,211,153,0.1);border-radius:12px;max-width:80%;">${DOMPurify.sanitize(marked.parse(safeAnswer))}</div>`;
         historyDiv.scrollTop = historyDiv.scrollHeight;
-        currentHistory.push({role: 'user', content: `[Результат выполнения ${tool.name}]: ${safeAnswer}`});
+        currentHistory.push({role: 'assistant', content: `[Результат выполнения ${tool.name}]: ${safeAnswer}`});
         saveHistory();
         document.querySelectorAll('pre code:not(.hljs)').forEach(el => hljs.highlightElement(el));
         
@@ -285,7 +298,10 @@ function denyAction() {
 
 function clearHistory() {
     currentHistory = []; localStorage.removeItem('ai_chat_history');
-    document.getElementById('chatHistory').innerHTML = '<div class="chat-msg-bot">История очищена.</div>';
+    conversationId = null;
+    localStorage.removeItem('ai_chat_conversation_id');
+    document.getElementById('chatHistory').innerHTML = '<div class="chat-msg-bot">История очищена. Напиши задачу.</div>';
+}
 
 function saveProgress() {
     fetch("/dashboard/api/save-progress", {method: "POST"})
@@ -297,6 +313,222 @@ function saveProgress() {
     })
     .catch(err => { const h = document.getElementById("chatHistory"); h.innerHTML += `<div class="chat-msg-bot" style="color:var(--danger);">Ошибка: ` + err + `</div>`; });
 }
+
+function newConversation() {
+    conversationId = null;
+    currentHistory = [];
+    localStorage.removeItem('ai_chat_history');
+    localStorage.removeItem('ai_chat_conversation_id');
+    document.getElementById('chatHistory').innerHTML = '<div class="chat-msg-bot">Новый чат. Напиши задачу.</div>';
+    const tc = document.getElementById('taskContext');
+    if (tc) tc.value = '';
+    updateBuildModeBtn(false);
+    loadTokenUsage(null);
+    loadConversations();
+}
+
+function loadConversations() {
+    fetch('/dashboard/api/conversations')
+        .then(r => r.json())
+        .then(data => {
+            const list = document.getElementById('conversationList');
+            if (!list) return;
+            if (!data.conversations || !data.conversations.length) {
+                list.textContent = 'Нет чатов';
+                return;
+            }
+            list.innerHTML = data.conversations.map(c => {
+                const active = c.id === conversationId ? 'background:rgba(192,132,252,0.2);border-color:var(--neon-purple);' : '';
+                const title = (c.title || 'Без названия').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const titleJs = (c.title || 'Без названия').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return `<div style="display:flex;align-items:center;gap:4px;padding:4px 6px;margin:4px 0;border:1px solid rgba(192,132,252,0.15);border-radius:6px;cursor:pointer;${active}" onclick="switchConversation('${c.id}')" onmouseover="this.style.borderColor='rgba(192,132,252,0.4)'" onmouseout="this.style.borderColor='rgba(192,132,252,0.15)'">
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.75rem;">${title}</span>
+                    <button onclick="event.stopPropagation();renameConversation('${c.id}', '${titleJs}')" style="background:none;border:none;color:var(--text-muted);cursor:pointer;padding:0 4px;font-size:0.85rem;" title="Переименовать">✏</button>
+                    <button onclick="event.stopPropagation();deleteConversation('${c.id}')" style="background:none;border:none;color:var(--danger);cursor:pointer;padding:0 4px;font-size:0.85rem;" title="Удалить">🗑</button>
+                </div>`;
+            }).join('');
+        })
+        .catch(() => {
+            const list = document.getElementById('conversationList');
+            if (list) list.textContent = 'Ошибка загрузки';
+        });
+}
+
+function switchConversation(id) {
+    conversationId = id;
+    localStorage.setItem('ai_chat_conversation_id', id);
+    fetch('/dashboard/api/conversation/' + id)
+        .then(r => r.json())
+        .then(data => {
+            const historyDiv = document.getElementById('chatHistory');
+            if (!historyDiv) return;
+            historyDiv.innerHTML = '';
+            (data.messages || []).forEach(m => {
+                const cls = m.role === 'user' ? 'chat-msg-user' : 'chat-msg-bot';
+                const style = m.role === 'user'
+                    ? 'text-align:right;margin:8px 0;padding:8px 12px;background:var(--gradient-hero);color:#fff;border-radius:12px;max-width:80%;margin-left:auto;'
+                    : 'margin:8px 0;padding:8px 12px;background:rgba(192,132,252,0.1);border-radius:12px;max-width:80%;';
+                const safe = DOMPurify.sanitize(marked.parse(m.content || ''));
+                historyDiv.innerHTML += `<div class="${cls}" style="${style}">${safe}</div>`;
+            });
+            loadConversations();
+            updateBuildModeBtn(data.build_mode || false);
+            const sp = document.getElementById('systemPrompt');
+            const tc = document.getElementById('taskContext');
+            if (sp) sp.value = data.system_prompt || '';
+            if (tc) tc.value = data.task_context || '';
+            loadTokenUsage(id);
+            historyDiv.scrollTop = historyDiv.scrollHeight;
+        })
+        .catch(() => { alert('Не удалось загрузить диалог'); });
+}
+
+function renameConversation(id, currentTitle) {
+    const newTitle = prompt('Новое название:', currentTitle || '');
+    if (!newTitle || !newTitle.trim()) return;
+    fetch('/dashboard/api/conversation/' + id, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({title: newTitle.trim()})
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.ok) loadConversations();
+        else alert('Ошибка: ' + (data.error || 'неизвестно'));
+    })
+    .catch(err => alert('Ошибка: ' + err));
+}
+
+function deleteConversation(id) {
+    if (!confirm('Удалить чат? Вся история сообщений будет удалена.')) return;
+    fetch('/dashboard/api/conversation/' + id, {method: 'DELETE'})
+    .then(r => r.json())
+    .then(data => {
+        if (data.ok) {
+            if (conversationId === id) {
+                conversationId = null;
+                currentHistory = [];
+                localStorage.removeItem('ai_chat_history');
+                document.getElementById('chatHistory').innerHTML = '<div class="chat-msg-bot">Чат удалён. Напиши задачу.</div>';
+            }
+            loadConversations();
+        } else {
+            alert('Ошибка: ' + (data.error || 'неизвестно'));
+        }
+    })
+    .catch(err => alert('Ошибка: ' + err));
+}
+
+let currentBuildMode = false;
+
+function updateBuildModeBtn(enabled) {
+    currentBuildMode = !!enabled;
+    const btn = document.getElementById('buildModeBtn');
+    if (!btn) return;
+    if (enabled) {
+        btn.textContent = '🔧 Режим разработчика: ВКЛ';
+        btn.style.background = 'rgba(192,132,252,0.3)';
+        btn.style.borderColor = 'var(--neon-purple)';
+        btn.style.boxShadow = '0 0 12px rgba(192,132,252,0.5)';
+        btn.style.color = 'var(--text-bright)';
+    } else {
+        btn.textContent = '🔧 Режим разработчика: ВЫКЛ';
+        btn.style.background = '';
+        btn.style.borderColor = '';
+        btn.style.boxShadow = '';
+        btn.style.color = '';
+    }
+}
+
+function toggleBuildMode() {
+    if (!conversationId) {
+        alert('Сначала отправь сообщение, чтобы создать чат');
+        return;
+    }
+    const newEnabled = !currentBuildMode;
+    fetch('/dashboard/api/build-mode', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({conversation_id: conversationId, enabled: newEnabled})
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.ok) updateBuildModeBtn(data.build_mode);
+        else alert('Ошибка: ' + (data.error || 'неизвестно'));
+    })
+    .catch(err => alert('Ошибка: ' + err));
+}
+
+let promptEditMode = false;
+
+function toggleEditPrompt() {
+    const btn = document.getElementById('editPromptBtn');
+    const sp = document.getElementById('systemPrompt');
+    const tc = document.getElementById('taskContext');
+    if (!promptEditMode) {
+        promptEditMode = true;
+        if (sp) sp.readOnly = false;
+        if (tc) tc.readOnly = false;
+        if (btn) {
+            btn.textContent = '💾';
+            btn.title = 'Сохранить промпт';
+            btn.style.borderColor = 'var(--neon-purple)';
+            btn.style.boxShadow = '0 0 12px rgba(192,132,252,0.5)';
+        }
+    } else {
+        if (conversationId) {
+            fetch('/dashboard/api/conversation/' + conversationId, {
+                method: 'PATCH',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    system_prompt: sp ? sp.value : '',
+                    task_context: tc ? tc.value : ''
+                })
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.ok) {
+                    const h = document.getElementById('chatHistory');
+                    h.innerHTML += `<div class="chat-msg-bot" style="color:#34d399;margin:8px 0;">✅ Промпт сохранён</div>`;
+                    h.scrollTop = h.scrollHeight;
+                } else {
+                    alert('Ошибка: ' + (data.error || 'неизвестно'));
+                }
+            })
+            .catch(err => alert('Ошибка: ' + err));
+        } else {
+            alert('Сначала отправь сообщение, чтобы создать чат');
+        }
+        promptEditMode = false;
+        if (sp) sp.readOnly = true;
+        if (tc) tc.readOnly = true;
+        if (btn) {
+            btn.textContent = '✏';
+            btn.title = 'Редактировать промпт';
+            btn.style.borderColor = '';
+            btn.style.boxShadow = '';
+        }
+    }
+}
+
+function loadTokenUsage(convId) {
+    const url = '/dashboard/api/token-usage' + (convId ? '?conversation_id=' + encodeURIComponent(convId) : '');
+    fetch(url)
+        .then(r => r.json())
+        .then(data => {
+            const pc = data.per_chat || {};
+            const gl = data.global || {};
+            const bl = data.balance || {};
+            const pcEl = document.getElementById('perChatTokens');
+            if (pcEl) pcEl.innerHTML = 'Кэш: <b>' + (pc.cache_percent || 0) + '</b>% &nbsp;|&nbsp; Hit: <b>' + (pc.cache_hit || 0) + '</b> &nbsp;|&nbsp; Miss: <b>' + (pc.cache_miss || 0) + '</b> &nbsp;|&nbsp; Total: <b>' + (pc.total || 0) + '</b>';
+            const cnyEl = document.getElementById('balanceCny');
+            const rubEl = document.getElementById('balanceRub');
+            if (cnyEl) cnyEl.textContent = bl.CNY || '—';
+            if (rubEl) rubEl.textContent = bl.RUB || '—';
+            const totEl = document.getElementById('totalTokens');
+            if (totEl && gl.total) totEl.textContent = gl.total;
+        })
+        .catch(() => {});
 }
 
 function escapeHtml(s) {

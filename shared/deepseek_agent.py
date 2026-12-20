@@ -1,6 +1,7 @@
 import os
 import json
 import subprocess
+
 from openai import OpenAI
 from shared.logger import log_event
 
@@ -120,22 +121,58 @@ FORBIDDEN_PATTERNS = [
     r'>\s*/', r'<\s*/'
 ]
 
-def _is_safe_command(cmd: str) -> tuple:
+def _split_shell(cmd: str) -> list:
+    """Разбивает команду по &&, |, ; только вне кавычек (одинарных/двойных)."""
+    parts = []
+    cur = []
+    quote = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote:
+            cur.append(ch)
+            if ch == '\\' and quote == '"' and i + 1 < n:
+                cur.append(cmd[i + 1]); i += 2; continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch; cur.append(ch); i += 1; continue
+        if ch == ';' or ch == '|':
+            parts.append(''.join(cur)); cur = []; i += 1
+            if ch == '|' and i < n and cmd[i] == '|':
+                i += 1
+            continue
+        if ch == '&' and i + 1 < n and cmd[i + 1] == '&':
+            parts.append(''.join(cur)); cur = []; i += 2; continue
+        cur.append(ch); i += 1
+    if cur:
+        parts.append(''.join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+def _is_safe_command(cmd: str, build_mode: bool = False) -> tuple:
     """Проверяет команду на безопасность. Возвращает (ok, reason)."""
     if not cmd or len(cmd) > 2000:
         return False, "пустая или слишком длинная команда"
     
     # Запрещаем опасные паттерны (кроме && и |, их будем разбирать)
-    FORBIDDEN = [r'\n', r'\r', r'\$\(', r'`', r'\brm\b', r'\bmv\b', r'\bcp\b',
-                 r'\bcurl\b', r'\bwget\b', r'\bnc\b', r'\bbash\b', r'\bsh\b',
-                 r'\bsudo\b', r'\bchmod\b', r'\bchown\b', r'\bmkfs\b', r'\bdd\b',
-                 r'>\s*/(?!dev/null)', r'<\s*/(?!dev/null)']
+    if build_mode:
+        FORBIDDEN = [r'\n', r'\r', r'\$\(', r'`', r'\brm\b', r'\bsudo\b',
+                     r'\bmkfs\b', r'\bdd\b',
+                     r'>\s*/(?!dev/null)', r'<\s*/(?!dev/null)']
+    else:
+        FORBIDDEN = [r'\n', r'\r', r'\$\(', r'`', r'\brm\b', r'\bmv\b', r'\bcp\b',
+                     r'\bcurl\b', r'\bwget\b', r'\bnc\b', r'\bbash\b', r'\bsh\b',
+                     r'\bsudo\b', r'\bchmod\b', r'\bchown\b', r'\bmkfs\b', r'\bdd\b',
+                     r'>\s*/(?!dev/null)', r'<\s*/(?!dev/null)']
     for pat in FORBIDDEN:
         if re.search(pat, cmd):
             return False, f"запрещённая конструкция: {pat}"
     
     # Разбиваем по && и |
-    parts = re.split(r'&&|\||;', cmd)
+    parts = _split_shell(cmd)
     for part in parts:
         part = part.strip()
         if not part:
@@ -147,7 +184,7 @@ def _is_safe_command(cmd: str) -> tuple:
         if not tokens:
             continue
         binary = tokens[0]
-        if binary not in ALLOWED_BINARIES:
+        if not build_mode and binary not in ALLOWED_BINARIES:
             return False, f"бинарник {binary} не в whitelist"
         if binary == 'systemctl':
             allowed_sub = {'status', 'restart', 'start', 'stop'}
@@ -159,7 +196,7 @@ def _is_safe_command(cmd: str) -> tuple:
                 return False, f"путь вне проекта: {arg}"
     return True, ""
 
-def execute_tool(action, args):
+def execute_tool(action, args, build_mode: bool = False):
     import os
     try:
         if action == "read_file":
@@ -185,7 +222,7 @@ def execute_tool(action, args):
             return "OK: файл записан"
         elif action == "run_command":
             cmd = args.get("command", "")
-            ok, reason = _is_safe_command(cmd)
+            ok, reason = _is_safe_command(cmd, build_mode=build_mode)
             if not ok:
                 return f"Ошибка: команда отклонена ({reason})"
             result = subprocess.run(

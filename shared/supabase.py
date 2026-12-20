@@ -44,6 +44,10 @@ def supabase_post(endpoint, json_data, prefer="return=minimal"):
     url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
     return _get_session().post(url, headers=_headers(prefer), json=json_data, timeout=60)
 
+def supabase_patch(endpoint, params=None, json_data=None, prefer="return=minimal"):
+    url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
+    return _get_session().patch(url, headers=_headers(prefer), params=params, json=json_data, timeout=60)
+
 def supabase_delete(endpoint, params=None):
     url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
     return _get_session().delete(url, headers=_headers(), params=params, timeout=60)

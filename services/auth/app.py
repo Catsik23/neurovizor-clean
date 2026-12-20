@@ -188,18 +188,23 @@ def get_conversation(conversation_id):
     owner = supabase_get('conversations', params={
         'id': f'eq.{conversation_id}',
         'user_id': f'eq.{user_id}',
-        'select': 'id',
+        'select': 'id,build_mode,system_prompt,task_context',
         'limit': '1'
     })
     if owner.status_code != 200 or not owner.json():
         return jsonify({'error': 'Диалог не найден'}), 404
+    owner_data = owner.json()[0]
+    build_mode = bool(owner_data.get('build_mode'))
+    system_prompt = owner_data.get('system_prompt') or ''
+    task_context = owner_data.get('task_context') or ''
     resp = supabase_get('messages', params={
         'conversation_id': f'eq.{conversation_id}',
         'select': 'role,content',
         'order': 'created_at.asc'
     })
     if resp.status_code == 200:
-        return jsonify({'messages': resp.json()})
+        return jsonify({'messages': resp.json(), 'build_mode': build_mode,
+                        'system_prompt': system_prompt, 'task_context': task_context})
     return jsonify({'error': 'Не удалось загрузить историю'}), 500
 
 @auth_bp.route('/dashboard/api/ai-chat', methods=['POST'])
@@ -207,10 +212,6 @@ def get_conversation(conversation_id):
 def ai_chat_api():
     data = request.get_json() or {}
     question = data.get('question', '').strip()
-    system_prompt = data.get('system_prompt', '')
-    task_context = data.get('task_context', '')
-    if task_context:
-        system_prompt = system_prompt + '\n\nЗадача сейчас:\n' + task_context
     conversation_id = data.get('conversation_id')
     confirm_action = data.get('confirm_action')
     user_id = session.get('user_id')
@@ -246,7 +247,13 @@ def ai_chat_api():
         
         # 3. Выполняем инструмент с обработкой ошибок
         try:
-            result = execute_tool(action, args)
+            conv_bm = supabase_get('conversations', params={
+                'id': f'eq.{conversation_id}',
+                'select': 'build_mode',
+                'limit': '1'
+            })
+            build_mode = bool(conv_bm.json()[0].get('build_mode')) if conv_bm.status_code == 200 and conv_bm.json() else False
+            result = execute_tool(action, args, build_mode=build_mode)
         except Exception as e:
             return jsonify({"error": f"Ошибка выполнения: {str(e)}"}), 500
         
@@ -279,7 +286,9 @@ def ai_chat_api():
         conv_resp = supabase_post('conversations', {
             'site_id': 'ai-chat',
             'user_id': user_id,
-            'title': question[:50]
+            'title': question[:50],
+            'system_prompt': data.get('system_prompt', ''),
+            'task_context': data.get('task_context', '')
         }, prefer='return=representation')
         
         try:
@@ -290,6 +299,18 @@ def ai_chat_api():
         except Exception:
             return jsonify({'error': 'Не удалось создать диалог'}), 500
     
+    # 1.1. Читаем system_prompt/task_context из БД (аудит #11: не из клиента)
+    conv_resp = supabase_get('conversations', params={
+        'id': f'eq.{conversation_id}',
+        'select': 'system_prompt,task_context',
+        'limit': '1'
+    })
+    conv_data = conv_resp.json()[0] if conv_resp.status_code == 200 and conv_resp.json() else {}
+    system_prompt = conv_data.get('system_prompt') or ''
+    task_context = conv_data.get('task_context') or ''
+    if task_context:
+        system_prompt = system_prompt + '\n\nЗадача сейчас:\n' + task_context
+
     # 2. Загружаем историю из БД
     msgs_resp = supabase_get('messages', params={
         'conversation_id': f'eq.{conversation_id}',
@@ -297,8 +318,24 @@ def ai_chat_api():
         'order': 'created_at.asc'
     })
     history_raw = msgs_resp.json() if msgs_resp.status_code == 200 else []
-    # Фильтруем [Tool Call] из истории (пункт 5 аудита: ломает контекст модели)
-    history = [m for m in history_raw if not str(m.get('content', '')).startswith('[Tool Call]')]
+    # Фильтруем «мусор» из истории: [Tool Call] + текстовые «Запрашиваю выполнение...» / «Выполняю...» / и т.д.
+    # (модель видит этот паттерн в истории и копирует его — перестаёт вызывать инструмент)
+    _JUNK_PREFIXES = (
+        '[Tool Call]',
+        'Запрашиваю выполнение',
+        'Запрашиваю:',
+        'Выполняю run_command',
+        'Выполняю:',
+        'Выполняю с ',
+        'Отправляю:',
+        'Отправляю ',
+        'Отдаю:',
+        'Предлагаю выполнить',
+        'Предлагаю действие',
+        'Результат run_command:',
+        'DSML',
+    )
+    history = [m for m in history_raw if not str(m.get('content', '')).startswith(_JUNK_PREFIXES)]
     
     # 3. Сохраняем сообщение пользователя
     supabase_post('messages', {
@@ -309,7 +346,12 @@ def ai_chat_api():
     
     # 4. Вызываем DeepSeek
     tools, answer, _, usage = chat_with_tools(question, system_prompt, history)
-    
+
+    # Retry: если модель «свалилась» в текст (DSML / текстовый tool_call) — переотправить
+    if not tools and answer and any(k in answer for k in ('run_command(', 'read_file(', 'write_file(', 'DSML')):
+        retry_prompt = system_prompt + "\n\nВАЖНО: ты написал вызов инструмента ТЕКСТОМ. Вызови инструмент через tool_calls (структурированно), а не текстом."
+        tools, answer, _, usage = chat_with_tools(question, retry_prompt, history)
+
     if tools:
         # Сохраняем ВСЕ tool_calls в БД осмысленным текстом (чтобы модель помнила)
         tools_desc = "; ".join([f'{t["name"]}({json_module.dumps(t["args"], ensure_ascii=False)})' for t in tools])
@@ -325,15 +367,19 @@ def ai_chat_api():
             'conversation_id': conversation_id
         })
     
-    # 5. Сохраняем ответ ассистента
-    supabase_post('messages', {
-        'conversation_id': conversation_id,
-        'role': 'assistant',
-        'content': answer,
-        'tokens_in': usage.prompt_tokens if usage else 0,
-        'tokens_out': usage.completion_tokens if usage else 0,
-        'model': 'deepseek-chat'
-    })
+    # 5. Сохраняем ответ ассистента (только если это не DSML-текст — иначе модель скопирует паттерн)
+    _is_dsml = any(k in (answer or '') for k in ('run_command(', 'read_file(', 'write_file(', 'DSML'))
+    if not _is_dsml:
+        supabase_post('messages', {
+            'conversation_id': conversation_id,
+            'role': 'assistant',
+            'content': answer,
+            'tokens_in': usage.prompt_tokens if usage else 0,
+            'tokens_out': usage.completion_tokens if usage else 0,
+            'cache_hit': getattr(usage, 'prompt_cache_hit_tokens', 0) or 0,
+            'cache_miss': getattr(usage, 'prompt_cache_miss_tokens', 0) or 0,
+            'model': 'deepseek-chat'
+        })
     
     # 6. Обновляем token_usage (с корректной датой)
     if usage:
@@ -614,10 +660,168 @@ def list_conversations():
     user_id = session.get('user_id')
     resp = supabase_get('conversations', params={
         'user_id': f'eq.{user_id}',
-        'select': 'id,title,updated_at',
+        'select': 'id,title,updated_at,build_mode',
         'order': 'updated_at.desc',
         'limit': '50'
     })
     if resp.status_code == 200:
         return jsonify({'conversations': resp.json()})
     return jsonify({'error': 'Не удалось загрузить список'}), 500
+
+@auth_bp.route('/dashboard/api/build-mode', methods=['GET'])
+@login_required
+def get_build_mode():
+    from shared.supabase import supabase_get
+    conversation_id = request.args.get('conversation_id')
+    user_id = session.get('user_id')
+    if not conversation_id:
+        return jsonify({'ok': False, 'error': 'conversation_id обязателен'}), 400
+    resp = supabase_get('conversations', params={
+        'id': f'eq.{conversation_id}',
+        'user_id': f'eq.{user_id}',
+        'select': 'build_mode',
+        'limit': '1'
+    })
+    if resp.status_code != 200 or not resp.json():
+        return jsonify({'ok': False, 'error': 'Диалог не найден'}), 404
+    return jsonify({'build_mode': bool(resp.json()[0].get('build_mode'))})
+
+@auth_bp.route('/dashboard/api/build-mode', methods=['POST'])
+@login_required
+def set_build_mode():
+    from shared.supabase import supabase_get, supabase_patch
+    data = request.get_json() or {}
+    conversation_id = data.get('conversation_id')
+    enabled = bool(data.get('enabled'))
+    user_id = session.get('user_id')
+    if not conversation_id:
+        return jsonify({'ok': False, 'error': 'conversation_id обязателен'}), 400
+    owner = supabase_get('conversations', params={
+        'id': f'eq.{conversation_id}',
+        'user_id': f'eq.{user_id}',
+        'select': 'id',
+        'limit': '1'
+    })
+    if owner.status_code != 200 or not owner.json():
+        return jsonify({'ok': False, 'error': 'Диалог не найден'}), 404
+    supabase_patch('conversations', params={'id': f'eq.{conversation_id}'}, json_data={'build_mode': enabled})
+    return jsonify({'ok': True, 'build_mode': enabled})
+
+@auth_bp.route('/dashboard/api/conversation/<conversation_id>', methods=['PATCH'])
+@login_required
+def rename_conversation(conversation_id):
+    from shared.supabase import supabase_get, supabase_patch
+    data = request.get_json() or {}
+    update = {}
+    if 'title' in data:
+        title = (data.get('title') or '').strip()[:100]
+        if not title:
+            return jsonify({'ok': False, 'error': 'Пустое название'}), 400
+        update['title'] = title
+    if 'system_prompt' in data:
+        update['system_prompt'] = data.get('system_prompt') or ''
+    if 'task_context' in data:
+        update['task_context'] = data.get('task_context') or ''
+    if not update:
+        return jsonify({'ok': False, 'error': 'Нет полей для обновления'}), 400
+    user_id = session.get('user_id')
+    owner = supabase_get('conversations', params={
+        'id': f'eq.{conversation_id}', 'user_id': f'eq.{user_id}', 'select': 'id', 'limit': '1'
+    })
+    if owner.status_code != 200 or not owner.json():
+        return jsonify({'ok': False, 'error': 'Диалог не найден'}), 404
+    supabase_patch('conversations', params={'id': f'eq.{conversation_id}'}, json_data=update)
+    return jsonify({'ok': True, **update})
+
+@auth_bp.route('/dashboard/api/conversation/<conversation_id>', methods=['DELETE'])
+@login_required
+def delete_conversation(conversation_id):
+    from shared.supabase import supabase_get, supabase_delete
+    user_id = session.get('user_id')
+    owner = supabase_get('conversations', params={
+        'id': f'eq.{conversation_id}', 'user_id': f'eq.{user_id}', 'select': 'id', 'limit': '1'
+    })
+    if owner.status_code != 200 or not owner.json():
+        return jsonify({'ok': False, 'error': 'Диалог не найден'}), 404
+    supabase_delete('messages', params={'conversation_id': f'eq.{conversation_id}'})
+    supabase_delete('conversations', params={'id': f'eq.{conversation_id}'})
+    return jsonify({'ok': True})
+
+@auth_bp.route('/dashboard/api/token-usage', methods=['GET'])
+@login_required
+def get_token_usage():
+    import os, json as _json, urllib.request
+    from shared.supabase import supabase_get
+    user_id = session.get('user_id')
+    conversation_id = request.args.get('conversation_id')
+
+    # 1. Per-chat: сумма tokens по messages
+    per_chat = {'tokens_in': 0, 'tokens_out': 0, 'total': 0, 'cache_hit': 0, 'cache_miss': 0, 'cache_percent': 0}
+    if conversation_id:
+        r = supabase_get('messages', params={
+            'conversation_id': f'eq.{conversation_id}',
+            'select': 'tokens_in,tokens_out,cache_hit,cache_miss'
+        })
+        if r.status_code == 200:
+            for m in r.json():
+                per_chat['tokens_in'] += int(m.get('tokens_in') or 0)
+                per_chat['tokens_out'] += int(m.get('tokens_out') or 0)
+                per_chat['cache_hit'] += int(m.get('cache_hit') or 0)
+                per_chat['cache_miss'] += int(m.get('cache_miss') or 0)
+            per_chat['total'] = per_chat['tokens_in'] + per_chat['tokens_out']
+            _cache_total = per_chat['cache_hit'] + per_chat['cache_miss']
+            per_chat['cache_percent'] = round((per_chat['cache_hit'] / _cache_total) * 100) if _cache_total > 0 else 0
+
+    # 2. Global: сумма по token_usage (user_id)
+    global_usage = {'tokens_in': 0, 'tokens_out': 0, 'total': 0}
+    r2 = supabase_get('token_usage', params={
+        'user_id': f'eq.{user_id}',
+        'select': 'tokens_in,tokens_out'
+    })
+    if r2.status_code == 200:
+        for row in r2.json():
+            global_usage['tokens_in'] += int(row.get('tokens_in') or 0)
+            global_usage['tokens_out'] += int(row.get('tokens_out') or 0)
+        global_usage['total'] = global_usage['tokens_in'] + global_usage['tokens_out']
+
+    # 3. Balance DeepSeek + конвертация CNY→RUB по курсу ЦБ
+    balance = {'CNY': '0.00', 'USD': '0.00', 'RUB': '0.00', 'rate': None, 'available': False}
+    api_key = os.environ.get('DEEPSEEK_API_KEY')
+    if api_key:
+        try:
+            req = urllib.request.Request(
+                'https://api.deepseek.com/user/balance',
+                headers={'Authorization': f'Bearer {api_key}'}
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = _json.loads(resp.read().decode('utf-8'))
+                if data.get('is_available'):
+                    for bi in data.get('balance_infos', []):
+                        cur = bi.get('currency')
+                        if cur in ('CNY', 'USD'):
+                            balance[cur] = bi.get('total_balance', '0.00')
+                    balance['available'] = True
+        except Exception:
+            pass
+
+    # 4. Курс CNY→RUB (ЦБ РФ, cbr-xml-daily)
+    if balance['available'] and balance['CNY']:
+        try:
+            req2 = urllib.request.Request('https://www.cbr-xml-daily.ru/daily_json.js')
+            with urllib.request.urlopen(req2, timeout=10) as resp2:
+                cbr = _json.loads(resp2.read().decode('utf-8'))
+                cny_rate = cbr.get('Valute', {}).get('CNY', {}).get('Value')
+                if cny_rate:
+                    balance['rate'] = cny_rate
+                    try:
+                        balance['RUB'] = f"{float(balance['CNY']) * float(cny_rate):.2f}"
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    return jsonify({
+        'per_chat': per_chat,
+        'global': global_usage,
+        'balance': balance
+    })
