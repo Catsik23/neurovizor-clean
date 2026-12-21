@@ -304,11 +304,26 @@ function clearHistory() {
 }
 
 function saveProgress() {
-    fetch("/dashboard/api/save-progress", {method: "POST"})
+    fetch("/dashboard/api/save-progress", {
+        method: "POST",
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({conversation_id: conversationId})
+    })
     .then(r => r.json())
     .then(data => {
         const h = document.getElementById("chatHistory");
-        h.innerHTML += `<div class="chat-msg-bot" style="margin:8px 0;">` + (data.ok ? "✅ Сохранено: commit " + data.commit + ", файлов: " + data.files : "Ошибка: " + (data.error || "неизвестно")) + `</div>`;
+        if (data.ok) {
+            if (data.commit === 'no-changes') {
+                h.innerHTML += `<div class="chat-msg-bot" style="margin:8px 0;color:var(--text-muted);">Нет изменений для коммита</div>`;
+            } else {
+                const msgHtml = data.message
+                    ? `<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:0.75rem;color:var(--text-muted);">показать сообщение коммита</summary><pre style="background:#1e1e2e;padding:8px;border-radius:4px;margin:6px 0;overflow-x:auto;font-size:0.72rem;white-space:pre-wrap;">${escapeHtml(data.message)}</pre></details>`
+                    : '';
+                h.innerHTML += `<div class="chat-msg-bot" style="margin:8px 0;">✅ Сохранено: commit <b>${escapeHtml(data.commit)}</b>, файлов: <b>${data.files}</b>${msgHtml}</div>`;
+            }
+        } else {
+            h.innerHTML += `<div class="chat-msg-bot" style="color:var(--danger);margin:8px 0;">Ошибка: ${escapeHtml(data.error || 'неизвестно')}</div>`;
+        }
         h.scrollTop = h.scrollHeight;
     })
     .catch(err => { const h = document.getElementById("chatHistory"); h.innerHTML += `<div class="chat-msg-bot" style="color:var(--danger);">Ошибка: ` + err + `</div>`; });

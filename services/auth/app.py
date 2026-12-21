@@ -604,30 +604,94 @@ def settings():
 @auth_bp.route('/dashboard/api/save-progress', methods=['POST'])
 def save_progress():
     import subprocess, datetime
+    from shared.supabase import supabase_get
     user_id = session.get('user_id')
     if not user_id:
         return jsonify({'ok': False, 'error': 'Требуется авторизация'}), 401
     project = '/opt/neurovizor'
+    data = request.get_json() or {}
+    conversation_id = data.get('conversation_id')
     try:
+        # 1. git add -A
         r1 = subprocess.run(['git', 'add', '-A'], cwd=project,
                             capture_output=True, text=True, timeout=30)
         if r1.returncode != 0:
             return jsonify({'ok': False, 'error': 'git add: ' + r1.stderr.strip()}), 500
-        msg = 'progress: ' + datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        # 2. Собираем исчерпывающее сообщение (автоматически)
+        ts = datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        lines = [f'progress: {ts}']
+        # 2.1. Файлы с типом (M/A/D) + stat (+/-)
+        ns = subprocess.run(['git', 'diff', '--cached', '--name-status'], cwd=project,
+                            capture_output=True, text=True, timeout=10)
+        st = subprocess.run(['git', 'diff', '--cached', '--stat'], cwd=project,
+                            capture_output=True, text=True, timeout=10)
+        name_status = (ns.stdout or '').strip().splitlines()
+        stat_lines = (st.stdout or '').strip().splitlines()
+        file_count = len(name_status)
+        if name_status:
+            lines.append('')
+            lines.append(f'Files ({file_count}):')
+            for row in name_status:
+                parts = row.split('\t', 1)
+                if len(parts) == 2:
+                    lines.append(f'  {parts[0]} {parts[1]}')
+        if stat_lines:
+            lines.append('')
+            lines.append('Stat:')
+            for row in stat_lines[:-1]:  # последняя строка — итог "N files changed"
+                lines.append('  ' + row.strip())
+        # 2.2. Контекст (task_context из чата, если передан conversation_id)
+        if conversation_id:
+            try:
+                conv = supabase_get('conversations', params={
+                    'id': f'eq.{conversation_id}',
+                    'user_id': f'eq.{user_id}',
+                    'select': 'title,task_context',
+                    'limit': '1'
+                })
+                if conv.status_code == 200 and conv.json():
+                    c = conv.json()[0]
+                    ctx_title = (c.get('title') or '').strip()
+                    ctx_task = (c.get('task_context') or '').strip()
+                    if ctx_title or ctx_task:
+                        lines.append('')
+                        lines.append(f'Context: conversation {conversation_id}')
+                        if ctx_title:
+                            lines.append(f'  title: {ctx_title[:80]}')
+                        if ctx_task:
+                            lines.append(f'  task: {ctx_task[:200]}')
+            except Exception:
+                pass
+        # 2.3. Ветка + ahead origin
+        br = subprocess.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], cwd=project,
+                            capture_output=True, text=True, timeout=10)
+        branch = (br.stdout or '').strip() or 'unknown'
+        ahead = ''
+        try:
+            ah = subprocess.run(['git', 'rev-list', '--count', f'origin/{branch}..HEAD'],
+                                cwd=project, capture_output=True, text=True, timeout=10)
+            if ah.returncode == 0:
+                ahead_n = int((ah.stdout or '0').strip() or 0)
+                if ahead_n > 0:
+                    ahead = f' (ahead of origin/{branch} by {ahead_n} commits — not pushed)'
+        except Exception:
+            pass
+        lines.append('')
+        lines.append(f'Branch: {branch}{ahead}')
+        msg = '\n'.join(lines)
+        # 3. git commit
         r2 = subprocess.run(['git', 'commit', '-m', msg], cwd=project,
                             capture_output=True, text=True, timeout=30)
         if r2.returncode != 0:
             combined = (r2.stdout or '') + (r2.stderr or '')
             if 'nothing to commit' in combined or 'nothing added' in combined:
-                return jsonify({'ok': True, 'commit': 'no-changes', 'files': 0})
+                return jsonify({'ok': True, 'commit': 'no-changes', 'files': 0, 'message': ''})
             return jsonify({'ok': False, 'error': 'git commit: ' + r2.stderr.strip()}), 500
+        # 4. Hash + возврат
         r3 = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=project,
                             capture_output=True, text=True, timeout=10)
         commit_hash = (r3.stdout or '').strip() or 'unknown'
-        r4 = subprocess.run(['git', 'show', '--stat', '--oneline', 'HEAD'], cwd=project,
-                            capture_output=True, text=True, timeout=10)
-        files = sum(1 for line in (r4.stdout or '').splitlines() if '|' in line)
-        return jsonify({'ok': True, 'commit': commit_hash, 'files': files})
+        return jsonify({'ok': True, 'commit': commit_hash, 'files': file_count, 'message': msg})
     except subprocess.TimeoutExpired:
         return jsonify({'ok': False, 'error': 'git timeout'}), 500
     except Exception as e:
