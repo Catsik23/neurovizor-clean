@@ -8,25 +8,30 @@ SUPABASE_KEY = os.environ.get('SUPABASE_KEY')
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError('SUPABASE_URL and SUPABASE_KEY must be set in environment')
 
-# Единая HTTP-сессия с keep-alive для всех запросов
-_session = None
-_session_lock = threading.Lock()
+# Per-greenlet HTTP-сессия с keep-alive (requests.Session не thread-safe; под gevent threading.local = greenlet-local)
+_thread_local = threading.local()
 
 def _get_session():
-    global _session
-    if _session is None:
-        with _session_lock:
-            if _session is None:
-                from requests.adapters import HTTPAdapter
-                from urllib3.util.retry import Retry
-                _session = requests.Session()
-                adapter = HTTPAdapter(
-                    pool_connections=10,
-                    pool_maxsize=20,
-                    max_retries=Retry(total=2, backoff_factor=0.3)
-                )
-                _session.mount('https://', adapter)
-    return _session
+    sess = getattr(_thread_local, 'session', None)
+    if sess is None:
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+        sess = requests.Session()
+        adapter = HTTPAdapter(
+            pool_connections=10,
+            pool_maxsize=20,
+            max_retries=Retry(
+                total=3,
+                connect=2,
+                read=2,
+                backoff_factor=0.5,
+                status_forcelist=[429, 500, 502, 503, 504],
+                allowed_methods=["GET", "POST", "PATCH", "DELETE"]
+            )
+        )
+        sess.mount('https://', adapter)
+        _thread_local.session = sess
+    return sess
 
 def _headers(prefer="return=minimal"):
     return {
@@ -38,23 +43,23 @@ def _headers(prefer="return=minimal"):
 
 def supabase_get(endpoint, params=None):
     url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
-    return _get_session().get(url, headers=_headers(), params=params, timeout=60)
+    return _get_session().get(url, headers=_headers(), params=params, timeout=20)
 
 def supabase_post(endpoint, json_data, prefer="return=minimal"):
     url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
-    return _get_session().post(url, headers=_headers(prefer), json=json_data, timeout=60)
+    return _get_session().post(url, headers=_headers(prefer), json=json_data, timeout=20)
 
 def supabase_patch(endpoint, params=None, json_data=None, prefer="return=minimal"):
     url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
-    return _get_session().patch(url, headers=_headers(prefer), params=params, json=json_data, timeout=60)
+    return _get_session().patch(url, headers=_headers(prefer), params=params, json=json_data, timeout=20)
 
 def supabase_delete(endpoint, params=None):
     url = f"{SUPABASE_URL}/rest/v1/{endpoint}"
-    return _get_session().delete(url, headers=_headers(), params=params, timeout=60)
+    return _get_session().delete(url, headers=_headers(), params=params, timeout=20)
 
 def supabase_rpc(function_name, json_data):
     url = f"{SUPABASE_URL}/rest/v1/rpc/{function_name}"
-    return _get_session().post(url, headers=_headers(), json=json_data, timeout=60)
+    return _get_session().post(url, headers=_headers(), json=json_data, timeout=20)
 
 # Совместимость со старым кодом
 from supabase import create_client
