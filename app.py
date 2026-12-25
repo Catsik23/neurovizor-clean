@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, session
 from flask.json.provider import DefaultJSONProvider
 
 class NonEscapingJSONProvider(DefaultJSONProvider):
@@ -103,7 +103,7 @@ def demo():
 
 @app.route('/admin/errors')
 def admin_errors():
-    if request.remote_addr not in ('127.0.0.1', '::1'):
+    if not session.get('user_id'):
         return jsonify({'error': 'Access denied'}), 403
     """Админ-дашборд ошибок за 24 часа."""
     from datetime import datetime as dt, timedelta
@@ -158,6 +158,8 @@ def payment():
 @app.route('/debug/embed')
 def debug_embed():
     import os
+    if os.environ.get('DEBUG') != '1':
+        return jsonify({'error': 'Not found'}), 404
     try:
         from shared.embeddings import embed_document
         r1 = len(embed_document("test1"))
@@ -169,6 +171,8 @@ def debug_embed():
 @app.route('/test-embed')
 def test_embed():
     import os
+    if os.environ.get('DEBUG') != '1':
+        return jsonify({'error': 'Not found'}), 404
     result = {
         'HF_HUB_OFFLINE': os.environ.get('HF_HUB_OFFLINE'),
         'TRANSFORMERS_OFFLINE': os.environ.get('TRANSFORMERS_OFFLINE'),
